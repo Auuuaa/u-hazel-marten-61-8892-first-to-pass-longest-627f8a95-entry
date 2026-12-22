@@ -1,84 +1,144 @@
 // First to Pass: Longest Palindromic Substring
-// Reads stdin: one string per line. For each line, prints the length of the
-// longest palindromic substring on its own line.
 //
-// Algorithm: Manacher's algorithm, O(n) per line, so lines of many thousands
-// of characters (including worst cases like all-same-character) stay fast.
-// Characters are Unicode code points (Array.from semantics), which matches
-// plain string length for all BMP text and treats surrogate pairs (emoji)
-// as single characters. Spaces are ordinary characters and are never
-// trimmed; only the line separator (\n, with an optional preceding \r for
-// CRLF input) is removed. An empty line prints 0. Completely empty input
-// prints nothing, and a trailing newline does not create an extra line.
+// Grader contract (make.fun rules): each test case arrives as the only
+// file /input/<id>.in and answers are taken from /output/<id>.out with
+// the same <id>. Standard input is closed and standard output is not
+// read, so the file pair is the real channel. MAKEFUN_INPUT_DIR /
+// MAKEFUN_OUTPUT_DIR override the directories when set. When no .in
+// file exists at all (local runs), fall back to stdin -> stdout.
+//
+// One string per input line; one integer per output line: the length
+// of the longest palindromic substring in that line. Characters count
+// exactly as written (case, spaces and punctuation included). The
+// file ends with LF, so the empty piece after the final LF is not a
+// line; empty lines inside the file are lines and answer 0.
+//
+// Algorithm: Manacher's algorithm, O(n) per line, so 5,000-character
+// worst cases (all one repeated character) stay far inside the cap.
 
-import { readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-/** Longest palindromic substring length of one line, in code points. */
-function longestPalindromeLength(line: string): number {
-  // Materialise the line as code point numbers for cheap comparisons.
-  const codes: number[] = [];
-  for (const ch of line) codes.push(ch.codePointAt(0) as number);
-  const n = codes.length;
-  if (n <= 1) return n;
+/** Length of the longest palindromic substring of a single line. */
+function longestPalindromicRun(line: string): number {
+  // Work on code point numbers so comparisons are plain integer tests.
+  const points: number[] = [];
+  for (const ch of line) points.push(ch.codePointAt(0) as number);
+  const n = points.length;
+  if (n < 2) return n;
 
-  let best = 1;
+  let answer = 1;
 
-  // d1[i] = radius count of odd palindromes centred at i:
-  // the palindrome spans [i - d1[i] + 1, i + d1[i] - 1], length 2*d1[i]-1.
-  const d1 = new Int32Array(n);
-  let l = 0;
-  let r = -1;
+  // Odd centres: odd[i] counts palindromes centred at i, the widest
+  // spanning [i - odd[i] + 1, i + odd[i] - 1] with length 2*odd[i] - 1.
+  const odd = new Int32Array(n);
+  let left = 0;
+  let right = -1;
   for (let i = 0; i < n; i++) {
-    let k = i > r ? 1 : Math.min(d1[l + r - i], r - i + 1);
-    while (i - k >= 0 && i + k < n && codes[i - k] === codes[i + k]) k++;
-    d1[i] = k;
-    const len = 2 * k - 1;
-    if (len > best) best = len;
-    if (i + k - 1 > r) {
-      l = i - k + 1;
-      r = i + k - 1;
+    let radius =
+      i > right ? 1 : Math.min(odd[left + right - i], right - i + 1);
+    while (
+      i - radius >= 0 &&
+      i + radius < n &&
+      points[i - radius] === points[i + radius]
+    ) {
+      radius++;
+    }
+    odd[i] = radius;
+    if (2 * radius - 1 > answer) answer = 2 * radius - 1;
+    if (i + radius - 1 > right) {
+      left = i - radius + 1;
+      right = i + radius - 1;
+    }
+  }
+  if (answer === n) return answer; // whole line already palindromic
+
+  // Even centres: even[i] counts palindromes centred between i-1 and
+  // i, the widest spanning [i - even[i], i + even[i] - 1], length
+  // 2*even[i].
+  const even = new Int32Array(n);
+  left = 0;
+  right = -1;
+  for (let i = 0; i < n; i++) {
+    let radius =
+      i > right ? 0 : Math.min(even[left + right - i + 1], right - i + 1);
+    while (
+      i - radius - 1 >= 0 &&
+      i + radius < n &&
+      points[i - radius - 1] === points[i + radius]
+    ) {
+      radius++;
+    }
+    even[i] = radius;
+    if (2 * radius > answer) answer = 2 * radius;
+    if (i + radius - 1 > right) {
+      left = i - radius;
+      right = i + radius - 1;
     }
   }
 
-  // Whole line is already an odd palindrome: nothing can beat it.
-  if (best === n) return best;
+  return answer;
+}
 
-  // d2[i] = radius count of even palindromes centred between i-1 and i:
-  // the palindrome spans [i - d2[i], i + d2[i] - 1], length 2*d2[i].
-  const d2 = new Int32Array(n);
-  l = 0;
-  r = -1;
-  for (let i = 0; i < n; i++) {
-    let k = i > r ? 0 : Math.min(d2[l + r - i + 1], r - i + 1);
-    while (i - k - 1 >= 0 && i + k < n && codes[i - k - 1] === codes[i + k]) k++;
-    d2[i] = k;
-    const len = 2 * k;
-    if (len > best) best = len;
-    if (i + k - 1 > r) {
-      l = i - k;
-      r = i + k - 1;
-    }
+/** Solve one whole input text, returning the answer text. */
+function solveText(text: string): string {
+  if (text.length === 0) return "";
+  const lines = text.split("\n");
+  // The final LF terminates the last line; it adds no extra empty one.
+  if (text.endsWith("\n")) lines.pop();
+  const answers: string[] = [];
+  for (const raw of lines) {
+    // Tolerate one trailing CR (CRLF files); everything else, spaces
+    // included, is content and is never trimmed.
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    answers.push(String(longestPalindromicRun(line)));
   }
-
-  return best;
+  return answers.join("\n") + "\n";
 }
 
 function main(): void {
-  const input = readFileSync(0, "utf8");
-  if (input.length === 0) return; // no lines at all -> no output
+  const inputDir = process.env.MAKEFUN_INPUT_DIR || "/input";
+  const outputDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
 
-  const lines = input.split("\n");
-  // A final newline terminates the last line; it does not add an empty one.
-  if (input.endsWith("\n")) lines.pop();
-
-  const out: string[] = [];
-  for (const raw of lines) {
-    // Strip exactly one trailing \r (CRLF line ending); any other
-    // whitespace, including spaces and further \r, is content.
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    out.push(String(longestPalindromeLength(line)));
+  let caseFiles: string[] = [];
+  try {
+    // The grader leaves exactly one .in file; sorting only keeps any
+    // multi-case local run deterministic.
+    caseFiles = readdirSync(inputDir)
+      .filter((name) => name.endsWith(".in"))
+      .sort();
+  } catch {
+    caseFiles = [];
   }
-  process.stdout.write(out.join("\n") + "\n");
+
+  if (caseFiles.length > 0) {
+    try {
+      mkdirSync(outputDir, { recursive: true });
+    } catch {
+      // /output may already exist; the writes below are what matter.
+    }
+    for (const name of caseFiles) {
+      try {
+        const text = readFileSync(join(inputDir, name), "utf8");
+        const outName = name.slice(0, -".in".length) + ".out";
+        writeFileSync(join(outputDir, outName), solveText(text));
+      } catch {
+        // One unreadable case must not sink the others; exit stays 0.
+      }
+    }
+    return;
+  }
+
+  // No case files: local stdin -> stdout fallback. In the grader
+  // stdin is closed, so guard the read and exit quietly on failure.
+  let input = "";
+  try {
+    input = readFileSync(0, "utf8");
+  } catch {
+    return;
+  }
+  const solved = solveText(input);
+  if (solved.length > 0) process.stdout.write(solved);
 }
 
 main();
